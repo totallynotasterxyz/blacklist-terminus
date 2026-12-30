@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,14 +15,32 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'Revealer-team/Terminus' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, terminus-ios]
-    timeout-minutes: 20
+    runs-on: macos-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Build Terminus
+      - name: Select newest available Xcode
+        run: |
+          set -uo pipefail
+          echo "Available Xcodes:"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          # Terminus (and BLACKLIST//27) pins iOS 27 SDK layouts: prefer an
+          # Xcode 27 install when the runner image ships one, otherwise fall
+          # back to the newest available and let the build log say so.
+          chosen="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$chosen" ]; then
+            chosen="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)"
+          fi
+          if [ -n "$chosen" ]; then
+            sudo xcode-select -s "$chosen/Contents/Developer"
+            echo "Selected: $chosen"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: Build BLACKLIST//27
         run: >-
           xcodebuild
           -project Terminus.xcodeproj
@@ -42,13 +61,14 @@ jobs:
           cp -R "$RUNNER_TEMP/Terminus/Build/Products/Release-iphoneos/Terminus.app" \
             "$RUNNER_TEMP/TerminusIPA/Payload/"
           ditto -c -k --sequesterRsrc --keepParent \
-            "$RUNNER_TEMP/TerminusIPA/Payload" artifacts/Terminus.ipa
+            "$RUNNER_TEMP/TerminusIPA/Payload" artifacts/BLACKLIST27.ipa
+          ls -lh artifacts/
 
-      - name: Upload Terminus IPA
+      - name: Upload BLACKLIST27 IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: Terminus-unsigned
-          path: artifacts/Terminus.ipa
+          name: BLACKLIST27-unsigned
+          path: artifacts/BLACKLIST27.ipa
           if-no-files-found: error
 
       - name: Publish latest main build
@@ -57,20 +77,20 @@ jobs:
         run: |
           set -euo pipefail
           release_tag=main-latest
-          release_title="Latest main build"
-          release_notes="Unsigned IPAs built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA)."
+          release_title="BLACKLIST//27 latest main build"
+          release_notes="Unsigned IPA built from main commit [$GITHUB_SHA]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA). Sideload with your own signer (SideStore/Feather/AltStore)."
 
           if gh release view "$release_tag" >/dev/null 2>&1; then
             gh api --method PATCH \
               "repos/$GITHUB_REPOSITORY/git/refs/tags/$release_tag" \
               -f sha="$GITHUB_SHA" -F force=true >/dev/null
             gh release upload "$release_tag" \
-              artifacts/Terminus.ipa --clobber
+              artifacts/BLACKLIST27.ipa --clobber
             gh release edit "$release_tag" --target "$GITHUB_SHA" \
               --title "$release_title" --notes "$release_notes" --latest
           else
             gh release create "$release_tag" \
-              artifacts/Terminus.ipa \
+              artifacts/BLACKLIST27.ipa \
               --target "$GITHUB_SHA" --title "$release_title" \
               --notes "$release_notes" --latest
           fi

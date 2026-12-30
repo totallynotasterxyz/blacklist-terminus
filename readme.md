@@ -1,5 +1,10 @@
 # Terminus
 
+> **BLACKLIST//27 fork:** this tree is the Terminus app plus an on-device
+> revoke-database annihilator in the Whitelist/Omega lineage — see
+> [BLACKLIST27.md](BLACKLIST27.md). Upstream actions (`KRW POC`, `REMOTECALL`)
+> are unchanged and remain as diagnostics in the new UI.
+
 Terminus uses the Apple Neural Engine (ANE) to establish kernel access on iOS
 27.0 through 27.2.1. It selects exact machine/build offsets and verifies them
 against the live ANE architecture. Compatible targets create

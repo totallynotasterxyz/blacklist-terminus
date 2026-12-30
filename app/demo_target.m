@@ -84,7 +84,9 @@ static uint64_t RCDecodeSMRPointer(uint64_t raw, uint32_t bits) {
     }
     uint64_t canonical = krw_canonical_pointer(value, bits);
     const uint64_t tagMask = UINT64_C(0x0f00000000000000);
-    return (canonical & ~tagMask) | (raw & tagMask);
+    // Preserve the tag nibble only on MIE-tier kernels (see krw_util.m);
+    // on non-MIE 42-bit the canonical form must stay plain (PR#65).
+    return krw_kernel_uses_mte() ? (canonical & ~tagMask) | (raw & tagMask) : canonical;
 }
 
 static BOOL RCResolveProc(const RCDemoLayout* layout, pid_t wanted, uint64_t* proc) {

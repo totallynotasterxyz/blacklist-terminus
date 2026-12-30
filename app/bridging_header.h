@@ -1,5 +1,7 @@
 #import <Foundation/Foundation.h>
 
+#import "revokewipe/wipe_engine.h"
+
 NS_ASSUME_NONNULL_BEGIN
 
 /// Initializes kernel read/write and optionally runs the RemoteCall overlay.

@@ -23,6 +23,8 @@
 		A10000000000000000000025 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003A /* Assets.xcassets */; };
 		A10000000000000000000027 /* duo_milestone.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003D /* duo_milestone.m */; };
 		A10000000000000000000028 /* duo_worker_io.m in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003F /* duo_worker_io.m */; };
+		A10000000000000000000040 /* wipe_engine.m in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000062 /* wipe_engine.m */; };
+		A10000000000000000000041 /* apfs_wipe.m in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000064 /* apfs_wipe.m */; };
 		A10000000000000000000029 /* demo_target.m in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000042 /* demo_target.m */; };
 		A1000000000000000000002B /* kaslr_slide.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000045 /* kaslr_slide.c */; };
 		A1000000000000000000002C /* leak.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000048 /* leak.c */; };
@@ -61,6 +63,10 @@
 		A2000000000000000000003A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A2000000000000000000003C /* duo_milestone.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = duo_milestone.h; sourceTree = "<group>"; };
 		A2000000000000000000003D /* duo_milestone.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = duo_milestone.m; sourceTree = "<group>"; };
+		A20000000000000000000061 /* wipe_engine.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = wipe_engine.h; sourceTree = "<group>"; };
+		A20000000000000000000062 /* wipe_engine.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = wipe_engine.m; sourceTree = "<group>"; };
+		A20000000000000000000063 /* apfs_wipe.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = apfs_wipe.h; sourceTree = "<group>"; };
+		A20000000000000000000064 /* apfs_wipe.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = apfs_wipe.m; sourceTree = "<group>"; };
 		A2000000000000000000003E /* duo_worker_io.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = duo_worker_io.h; sourceTree = "<group>"; };
 		A2000000000000000000003F /* duo_worker_io.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = duo_worker_io.m; sourceTree = "<group>"; };
 		A20000000000000000000041 /* demo_target.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = demo_target.h; sourceTree = "<group>"; };
@@ -115,6 +121,7 @@
 				A20000000000000000000041 /* demo_target.h */,
 				A20000000000000000000042 /* demo_target.m */,
 				A40000000000000000000006 /* remotecall */,
+				A4000000000000000000000A /* revokewipe */,
 				A20000000000000000000008 /* info.plist */,
 				A20000000000000000000037 /* bridging_header.h */,
 				A20000000000000000000039 /* content_view.swift */,
@@ -208,6 +215,17 @@
 			path = remotecall;
 			sourceTree = "<group>";
 		};
+		A4000000000000000000000A /* revokewipe */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000061 /* wipe_engine.h */,
+				A20000000000000000000062 /* wipe_engine.m */,
+				A20000000000000000000063 /* apfs_wipe.h */,
+				A20000000000000000000064 /* apfs_wipe.m */,
+			);
+			path = revokewipe;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -299,6 +317,8 @@
 				A1000000000000000000000B /* target.m in Sources */,
 				A10000000000000000000027 /* duo_milestone.m in Sources */,
 				A10000000000000000000028 /* duo_worker_io.m in Sources */,
+				A10000000000000000000040 /* wipe_engine.m in Sources */,
+				A10000000000000000000041 /* apfs_wipe.m in Sources */,
 				A10000000000000000000024 /* content_view.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -348,6 +368,8 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(SRCROOT)/App",
+					"$(SRCROOT)/app",
+					"$(SRCROOT)/app/revokewipe",
 					"$(SRCROOT)/sources/krw",
 					"$(SRCROOT)/sources/kaslr",
 					"$(SRCROOT)/third_party/libgrabkernel2/include",
@@ -381,6 +403,8 @@
 				GENERATE_INFOPLIST_FILE = NO;
 				HEADER_SEARCH_PATHS = (
 					"$(SRCROOT)/App",
+					"$(SRCROOT)/app",
+					"$(SRCROOT)/app/revokewipe",
 					"$(SRCROOT)/sources/krw",
 					"$(SRCROOT)/sources/kaslr",
 					"$(SRCROOT)/third_party/libgrabkernel2/include",
