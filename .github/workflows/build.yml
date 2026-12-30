@@ -17,7 +17,7 @@ jobs:
   build:
     # Intel runner: macos-latest (ARM) sat queued with no runner assigned
     # (run 52862202351, 2026-12-30). Intel queue picks up immediately.
-    runs-on: macos-26-intel
+    runs-on: macos-15-intel
     timeout-minutes: 30
 
     steps:
