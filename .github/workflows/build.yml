@@ -31,10 +31,12 @@ jobs:
           # Terminus (and BLACKLIST//27) pins iOS 27 SDK layouts: prefer an
           # Xcode 27 install when the runner image ships one, otherwise fall
           # back to the newest available and let the build log say so.
-          chosen="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)"
-          if [ -z "$chosen" ]; then
-            chosen="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)"
-          fi
+          # NOTE: no pipeline here — `set -o pipefail` + an unmatched glob
+          # (exit 1 from ls) killed run 52864753950 before the fallback ran.
+          chosen=""
+          for app in /Applications/Xcode_27*.app /Applications/Xcode*.app; do
+            if [ -e "$app" ]; then chosen="$app"; fi
+          done
           if [ -n "$chosen" ]; then
             sudo xcode-select -s "$chosen/Contents/Developer"
             echo "Selected: $chosen"
