@@ -270,7 +270,7 @@ struct ContentView: View {
 
             Text(phase == .armed
                  ? "Armed. Second tap fires. Daemons holding an open fd keep writing to the orphaned inode until reboot — reboot right after."
-                 : "Replaces each database with a directory. No sparse restore, no computer. Reboot after to seal it.")
+                 : "Plists become directories; trustd's database becomes a sanitized empty WAL file it can read but never write revocations into. No sparse restore, no computer.")
                 .font(BL.monoSmall).foregroundStyle(phase == .armed ? BL.amber : BL.faint)
                 .animation(reduceMotion ? nil : BL.spring, value: phase)
         }

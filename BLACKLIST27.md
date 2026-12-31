@@ -45,9 +45,23 @@ it did not verify.
    then verified APFS fsnode chown/chmod of each file and its parent
    (fsnode matched against `lstat` ino/uid/gid/mode, or proven by a
    namecache walk from the root vnode when DAC blocks even `lstat`), then
-   plain in-process `unlink` + `mkdir`. Parent ownership/mode restored
-   after. Kernel R/W only — no code executes in any daemon. Tokens are
-   cached per boot in `NSUserDefaults`.
+   per-target replacement, transactionally (a failure restores the file's
+   original owner/mode — a half-chowned regular file is what makes trustd
+   surface `SQLITE_READONLY`): plists become directories; `valid.sqlite3`
+   becomes a sanitized copy of itself (real schema, every row deleted,
+   VACUUM, WAL header) installed mode `0444` owned by this app — trustd
+   reads it cleanly (zero rows) but can neither write revocations into it
+   nor chmod it back, and its `-wal`/`-shm` sidecars are removed so they
+   recreate fresh beside it. A v1 directory tombstone on the sqlite file
+   converts to an empty WAL-header DB (schema already gone). Parent
+   ownership/mode restored after. Kernel R/W only — no code executes in
+   any daemon. Tokens cached per boot in `NSUserDefaults`.
+   Why not a directory or `/dev/null` symlink for the sqlite file?
+   Measured SQLite unix-VFS semantics: directory → `CANTOPEN`/`IOERR_READ`
+   even on reads; `/dev/null` symlink canonicalizes sidecars into `/dev`
+   and every write fails `SQLITE_READONLY_DIRECTORY` — same user-visible
+   string. The 0444 WAL DB is the strongest static tombstone: clean reads,
+   revokes never persist, only background ingest writes log READONLY.
 5. **Fallback: per-target RemoteCall** — `krw_duo_wipe_remote` (new in
    `app/remotecall/duo_milestone.m`) reuses the proven exception-port
    executor, drops the SpringBoard-only overlay stage, and instead
@@ -121,10 +135,17 @@ Adaptations in this fork for the MIE tier:
   code with only the payload stage swapped; the daemon-mapping and the
   `misagent` process name are the parts to validate first on hardware.
 - **Open-fd caveat (same as Omega):** a daemon already holding `valid.sqlite3`
-  open keeps writing to the orphaned inode after `unlink`. The directory
-  tombstone stops *recreation*, and a reboot after the wipe seals it —
+  open keeps writing to the orphaned inode after `unlink`. The tombstone
+  stops *recreation*, and a reboot after the wipe seals it —
   which is why the app says "reboot to seal persistence and prove it," and
   why upstream asks for a full reboot before each RemoteCall run.
+- **Residual ingest log line:** with no static tombstone can writes both
+  succeed silently and never persist (silent writes need a writable
+  regular file beside its sidecars, which by definition retains rows).
+  The 0444 WAL tombstone accepts a background `SQLITE_READONLY` log_only
+  if trustd tries to ingest a *new* revocation; launch-check reads are
+  clean. RemoteCall fallback still directory-tombstones the sqlite file
+  (older semantics) if the APFS path fails.
 - **No SPTM/PPL/TXM bypass.** Terminus is kernel R/W only; this app does not
   permasign, install tweaks, or escape to root. It makes the *existing*
   daemons delete their own revoke records.

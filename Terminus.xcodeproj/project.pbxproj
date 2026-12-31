@@ -380,6 +380,7 @@
 					"$(inherited)",
 					"-lcompression",
 					"-lz",
+					"-lsqlite3",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.forcequit.demo;
 				PRODUCT_NAME = Terminus;
@@ -415,6 +416,7 @@
 					"$(inherited)",
 					"-lcompression",
 					"-lz",
+					"-lsqlite3",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.forcequit.demo;
 				PRODUCT_NAME = Terminus;

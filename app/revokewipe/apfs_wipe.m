@@ -5,6 +5,7 @@
 
 #import <dirent.h>
 #import <dlfcn.h>
+#import <sqlite3.h>
 #import <errno.h>
 #import <fcntl.h>
 #import <limits.h>
@@ -429,6 +430,184 @@ static BOOL BLWriteModeBits(uint64_t fsnode, uint16_t addBits) {
     return BLRead(fsnode + BLFsnodeModeOffset, &check, sizeof(check)) && check == value;
 }
 
+// MARK: - sanitized sqlite tombstone (valid.sqlite3)
+//
+// Why not a directory or a /dev/null symlink for the sqlite file? Measured
+// SQLite unix-VFS semantics: a directory fails open with CANTOPEN/IOERR on
+// *reads*; a /dev/null symlink canonicalizes sidecars into /dev and every
+// write fails SQLITE_READONLY_DIRECTORY — the same user-visible string as
+// SQLITE_READONLY. The strongest static tombstone is a valid empty WAL-mode
+// database (real schema, zero rows) at mode 0444 in a daemon-writable
+// directory: reads are perfectly clean, revocation rows can never persist
+// (the daemon cannot write or chmod a file it does not own), and the only
+// residual is a background-log READONLY if the daemon tries to ingest a
+// new revocation — never on the launch-check read path.
+
+static BOOL BLCopyRegularFile(const char* src, const char* dst) {
+    FILE* in = fopen(src, "rb");
+    if (!in) return NO;
+    FILE* out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        return NO;
+    }
+    char buffer[16384];
+    size_t n = 0;
+    BOOL ok = YES;
+    while ((n = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+        if (fwrite(buffer, 1, n, out) != n) {
+            ok = NO;
+            break;
+        }
+    }
+    if (ferror(in)) ok = NO;
+    fclose(in);
+    if (fclose(out) != 0) ok = NO;
+    return ok;
+}
+
+static BOOL BLSqliteIntegrityOK(sqlite3* db) {
+    sqlite3_stmt* stmt = nil;
+    BOOL ok = NO;
+    if (sqlite3_prepare_v2(db, "PRAGMA integrity_check;", -1, &stmt, nil) == SQLITE_OK) {
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const unsigned char* text = sqlite3_column_text(stmt, 0);
+            ok = text && strcmp((const char*)text, "ok") == 0;
+        }
+    }
+    if (stmt) sqlite3_finalize(stmt);
+    return ok;
+}
+
+static BOOL BLSqliteExecOK(sqlite3* db, const char* sql) {
+    char* err = nil;
+    BOOL ok = sqlite3_exec(db, sql, nil, nil, &err) == SQLITE_OK;
+    if (err) sqlite3_free(err);
+    return ok;
+}
+
+/* Builds the tombstone DB at a temp path. With srcPath: copies the live DB
+ * (and its -wal when present), deletes every row from every table, VACUUMs,
+ * checkpoints, and converts the header to WAL — schema preserved exactly.
+ * Without srcPath (v1 directory tombstone conversion, original schema is
+ * gone): creates an empty WAL-header DB with no tables. */
+static BOOL BLMakeSanitizedDB(NSString* _Nullable srcPath, NSString** tmpOut, BLWipeEventBlock _Nullable event) {
+    NSString* tmpDir = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"bl27-db-%d", getpid()]];
+    [[NSFileManager defaultManager] createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString* tmpPath = [tmpDir stringByAppendingPathComponent:@"valid.sqlite3"];
+    unlink(tmpPath.fileSystemRepresentation);
+    unlink([tmpPath stringByAppendingString:@"-wal"].fileSystemRepresentation);
+
+    if (srcPath) {
+        if (!BLCopyRegularFile(srcPath.fileSystemRepresentation, tmpPath.fileSystemRepresentation)) {
+            BLAPFSLog(event, @"APFS sanitized-copy source read failed");
+            return NO;
+        }
+        NSString* walSrc = [srcPath stringByAppendingString:@"-wal"];
+        struct stat walStat = {0};
+        if (lstat(walSrc.fileSystemRepresentation, &walStat) == 0 && S_ISREG(walStat.st_mode)) {
+            BLCopyRegularFile(walSrc.fileSystemRepresentation, [tmpPath stringByAppendingString:@"-wal"].fileSystemRepresentation);
+        }
+    }
+
+    sqlite3* db = nil;
+    if (sqlite3_open(tmpPath.fileSystemRepresentation, &db) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        BLAPFSLog(event, @"APFS sanitized-copy open failed");
+        return NO;
+    }
+    BOOL ok = YES;
+    if (srcPath) {
+        if (!BLSqliteIntegrityOK(db)) {
+            BLAPFSLog(event, @"APFS sanitized-copy integrity check failed; refusing to install");
+            ok = NO;
+        } else {
+            NSMutableArray<NSString*>* tables = [NSMutableArray array];
+            sqlite3_stmt* stmt = nil;
+            if (sqlite3_prepare_v2(db, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';", -1, &stmt, nil) == SQLITE_OK) {
+                while (sqlite3_step(stmt) == SQLITE_ROW) {
+                    const unsigned char* name = sqlite3_column_text(stmt, 0);
+                    if (name) [tables addObject:[NSString stringWithUTF8String:(const char*)name]];
+                }
+            }
+            if (stmt) sqlite3_finalize(stmt);
+            for (NSString* table in tables) {
+                NSString* quoted = [table stringByReplacingOccurrencesOfString:@"\"" withString:@"\"\""];
+                NSString* sql = [NSString stringWithFormat:@"DELETE FROM \"%@\";", quoted];
+                if (!BLSqliteExecOK(db, sql.UTF8String)) {
+                    BLAPFSLog(event, [NSString stringWithFormat:@"APFS row-delete failed for table %@", table]);
+                    ok = NO;
+                    break;
+                }
+            }
+            if (ok && !BLSqliteExecOK(db, "VACUUM;")) ok = NO;
+        }
+    } else {
+        // Empty WAL-header DB: force one write transaction so the header
+        // is materialized, then drop the probe table.
+        ok = BLSqliteExecOK(db, "CREATE TABLE bl27_probe(x); DROP TABLE bl27_probe;");
+    }
+    if (ok) {
+        sqlite3_stmt* stmt = nil;
+        ok = sqlite3_prepare_v2(db, "PRAGMA journal_mode=WAL;", -1, &stmt, nil) == SQLITE_OK && sqlite3_step(stmt) == SQLITE_ROW &&
+             sqlite3_column_text(stmt, 0) && strcmp((const char*)sqlite3_column_text(stmt, 0), "wal") == 0;
+        if (stmt) sqlite3_finalize(stmt);
+        if (!ok) BLAPFSLog(event, @"APFS journal_mode=WAL conversion failed");
+    }
+    if (ok) BLSqliteExecOK(db, "PRAGMA wal_checkpoint(TRUNCATE);");
+    sqlite3_close(db);
+    unlink([tmpPath stringByAppendingString:@"-wal"].fileSystemRepresentation);
+    unlink([tmpPath stringByAppendingString:@"-shm"].fileSystemRepresentation);
+    unlink([tmpPath stringByAppendingString:@"-journal"].fileSystemRepresentation);
+    if (!ok) return NO;
+    *tmpOut = tmpPath;
+    return YES;
+}
+
+static BOOL BLInstallSanitizedDB(NSString* tmpPath, NSString* destPath) {
+    FILE* in = fopen(tmpPath.fileSystemRepresentation, "rb");
+    if (!in) return NO;
+    FILE* out = fopen(destPath.fileSystemRepresentation, "wb");
+    if (!out) {
+        fclose(in);
+        return NO;
+    }
+    char buffer[16384];
+    size_t n = 0;
+    BOOL ok = YES;
+    while ((n = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+        if (fwrite(buffer, 1, n, out) != n) {
+            ok = NO;
+            break;
+        }
+    }
+    if (fchmod(fileno(out), 0444) != 0) ok = NO;
+    fclose(in);
+    if (fclose(out) != 0) ok = NO;
+    if (ok) sync();
+    return ok;
+}
+
+static BOOL BLVerifyInstalledDB(NSString* path) {
+    sqlite3* db = nil;
+    if (sqlite3_open_v2(path.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY, nil) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return NO;
+    }
+    BOOL ok = BLSqliteIntegrityOK(db);
+    sqlite3_close(db);
+    return ok;
+}
+
+static BOOL BLRemovePathIfPresent(NSString* path) {
+    struct stat st = {0};
+    if (lstat(path.fileSystemRepresentation, &st) != 0) return errno == ENOENT;
+    int rc = S_ISDIR(st.st_mode) ? rmdir(path.fileSystemRepresentation) : unlink(path.fileSystemRepresentation);
+    if (rc != 0) return NO;
+    errno = 0;
+    return lstat(path.fileSystemRepresentation, &st) != 0 && errno == ENOENT;
+}
+
 // MARK: - the wipe itself
 
 BOOL BLAPFSWipePath(NSString* path, BLWipeEventBlock _Nullable event, NSString* _Nullable* _Nullable detailOut) {
@@ -438,6 +617,16 @@ BOOL BLAPFSWipePath(NSString* path, BLWipeEventBlock _Nullable event, NSString* 
     };
     struct stat st = {0};
     BOOL haveStat = lstat(path.fileSystemRepresentation, &st) == 0;
+    // v1 directory tombstones on plist targets are already DEAD; on the
+    // sqlite main file they are converted below (see sqlite branch).
+    BOOL wasDirectory = haveStat && S_ISDIR(st.st_mode);
+    NSString* baseName = path.lastPathComponent;
+    BOOL isSqliteMain = [baseName isEqualToString:@"valid.sqlite3"];
+    BOOL isSqliteSidecar = [baseName hasPrefix:@"valid.sqlite3-"];
+    if (wasDirectory && !isSqliteMain && !isSqliteSidecar) {
+        finish(@"already a directory tombstone");
+        return YES;
+    }
     NSString* parent = path.stringByDeletingLastPathComponent;
     struct stat parentStat = {0};
     BOOL haveParentStat = lstat(parent.fileSystemRepresentation, &parentStat) == 0;
@@ -453,6 +642,9 @@ BOOL BLAPFSWipePath(NSString* path, BLWipeEventBlock _Nullable event, NSString* 
     BOOL dead = NO;
     NSString* detail = nil;
     BOOL changedParent = NO;
+    BOOL changedFile = NO;
+    uint64_t savedFileOwner = 0, savedFileModeQword = 0;
+    BOOL haveSavedFileAttrs = NO;
 
     if (!BLFsnodeForPath(path, proc, haveStat ? &st : nil, &fileFsnode, &filePin)) {
         detail = @"no verified fsnode for file (lstat/open/namecache all refused)";
@@ -462,37 +654,97 @@ BOOL BLAPFSWipePath(NSString* path, BLWipeEventBlock _Nullable event, NSString* 
         detail = @"no verified fsnode for parent directory";
         goto done;
     }
+    // Snapshot the file's original owner/mode qwords BEFORE touching them.
+    // A failure after chown must restore them: leaving a regular file
+    // owned by mobile (readable, not writable by its daemon) is exactly
+    // what makes trustd surface SQLITE_READONLY ("attempt to write a
+    // readonly database") on the next launch check.
+    haveSavedFileAttrs = BLRead(fileFsnode + BLFsnodeOwnerOffset, &savedFileOwner, sizeof(savedFileOwner)) &&
+                         BLRead(fileFsnode + BLFsnodeModeOffset, &savedFileModeQword, sizeof(savedFileModeQword));
     // Parent first: owner + owner-rwx so unlink/mkdir DAC passes.
     if (!BLWriteOwner(parentFsnode, getuid(), getgid()) || !BLWriteModeBits(parentFsnode, 0700)) {
         detail = @"parent inode write failed";
         goto done;
     }
     changedParent = YES;
-    if (!BLWriteOwner(fileFsnode, getuid(), getgid()) || !BLWriteModeBits(fileFsnode, 0600)) {
+    if (!BLWriteOwner(fileFsnode, getuid(), getgid())) {
         detail = @"file inode write failed";
         goto done;
     }
+    changedFile = YES;
+    if (!BLWriteModeBits(fileFsnode, 0600)) {
+        detail = @"file inode write failed";
+        goto done;
+    }
+    // SQLite main file: build the sanitized tombstone BEFORE unlinking the
+    // only schema source. v1 directory conversions have no schema left and
+    // get an empty WAL-header DB instead.
+    NSString* sanitizedTmp = nil;
+    if (isSqliteMain && !BLMakeSanitizedDB(wasDirectory ? nil : path, &sanitizedTmp, event)) {
+        detail = wasDirectory ? @"empty WAL DB build failed" : @"sanitized copy failed (schema source unreadable) — file restored, RemoteCall fallback may directory-tombstone";
+        goto done;
+    }
     sync();
     errno = 0;
-    if (unlink(path.fileSystemRepresentation) != 0) {
-        detail = [NSString stringWithFormat:@"unlink failed errno=%d (%s)", errno, strerror(errno)];
+    int removalResult = wasDirectory ? rmdir(path.fileSystemRepresentation) : unlink(path.fileSystemRepresentation);
+    if (removalResult != 0) {
+        detail = [NSString stringWithFormat:@"%s failed errno=%d (%s)", wasDirectory ? "rmdir" : "unlink", errno, strerror(errno)];
         goto done;
     }
-    errno = 0;
-    if (mkdir(path.fileSystemRepresentation, 0755) != 0) {
-        detail = [NSString stringWithFormat:@"unlinked but mkdir failed errno=%d (%s) — daemon may recreate until reboot", errno, strerror(errno)];
-        goto done;
+    if (isSqliteMain) {
+        if (!BLInstallSanitizedDB(sanitizedTmp, path)) {
+            detail = @"sanitized DB install failed — path left absent, daemon recreates fresh on next open";
+            goto done;
+        }
+        BLRemovePathIfPresent([path stringByAppendingString:@"-wal"]);
+        BLRemovePathIfPresent([path stringByAppendingString:@"-shm"]);
+        BLRemovePathIfPresent([path stringByAppendingString:@"-journal"]);
+        struct stat installed = {0};
+        if (lstat(path.fileSystemRepresentation, &installed) != 0 || !S_ISREG(installed.st_mode) || !BLVerifyInstalledDB(path)) {
+            detail = @"installed DB failed lstat/integrity verification";
+            goto done;
+        }
+        dead = YES;
+        detail = wasDirectory ? @"converted directory tombstone to sanitized WAL DB (0444, reads clean)"
+                              : @"sanitized empty WAL DB installed (0444, clean reads, revokes cannot persist)";
+    } else if (isSqliteSidecar) {
+        struct stat absent = {0};
+        errno = 0;
+        if (lstat(path.fileSystemRepresentation, &absent) == 0 || errno != ENOENT) {
+            detail = @"sidecar removal unverified";
+            goto done;
+        }
+        dead = YES;
+        detail = @"sidecar removed (recreates beside sanitized DB in daemon-writable dir)";
+    } else {
+        errno = 0;
+        if (mkdir(path.fileSystemRepresentation, 0755) != 0) {
+            detail = [NSString stringWithFormat:@"unlinked but mkdir failed errno=%d (%s) — daemon may recreate until reboot", errno, strerror(errno)];
+            goto done;
+        }
+        sync();
+        struct stat madeDir = {0};
+        if (lstat(path.fileSystemRepresentation, &madeDir) != 0 || !S_ISDIR(madeDir.st_mode)) {
+            detail = @"mkdir reported success but lstat does not see a directory";
+            goto done;
+        }
+        dead = YES;
+        detail = @"APFS directory tombstone verified";
     }
-    sync();
-    struct stat madeDir = {0};
-    if (lstat(path.fileSystemRepresentation, &madeDir) != 0 || !S_ISDIR(madeDir.st_mode)) {
-        detail = @"mkdir reported success but lstat does not see a directory";
-        goto done;
-    }
-    dead = YES;
-    detail = @"APFS tombstone verified (path is now a directory)";
 
 done:
+    // Transactional restore: never leave a daemon-owned database as a
+    // mobile-owned regular file (that state reads back SQLITE_READONLY
+    // for the daemon). Only meaningful while the file still exists as a
+    // regular file — after a successful unlink there is nothing to restore.
+    if (changedFile && !dead && haveSavedFileAttrs) {
+        struct stat stillThere = {0};
+        if (lstat(path.fileSystemRepresentation, &stillThere) == 0 && S_ISREG(stillThere.st_mode)) {
+            BOOL restored = krw_kwrite64(fileFsnode + BLFsnodeOwnerOffset, savedFileOwner) == KRWStatusOK &&
+                            krw_kwrite64(fileFsnode + BLFsnodeModeOffset, savedFileModeQword) == KRWStatusOK;
+            if (!restored) BLAPFSLog(event, [NSString stringWithFormat:@"APFS file restore incomplete for %@ — ownership may be left changed", path.lastPathComponent]);
+        }
+    }
     if (changedParent && haveParentStat) {
         BOOL restored = BLWriteOwner(parentFsnode, parentStat.st_uid, parentStat.st_gid);
         uint64_t current = 0;
