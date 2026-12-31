@@ -643,6 +643,7 @@ BOOL BLAPFSWipePath(NSString* path, BLWipeEventBlock _Nullable event, NSString* 
     NSString* detail = nil;
     BOOL changedParent = NO;
     BOOL changedFile = NO;
+    NSString* sanitizedTmp = nil; // hoisted: goto done must not cross ARC inits
     uint64_t savedFileOwner = 0, savedFileModeQword = 0;
     BOOL haveSavedFileAttrs = NO;
 
@@ -678,8 +679,7 @@ BOOL BLAPFSWipePath(NSString* path, BLWipeEventBlock _Nullable event, NSString* 
     }
     // SQLite main file: build the sanitized tombstone BEFORE unlinking the
     // only schema source. v1 directory conversions have no schema left and
-    // get an empty WAL-header DB instead.
-    NSString* sanitizedTmp = nil;
+    // get an empty WAL-header DB instead. (sanitizedTmp declared at top.)
     if (isSqliteMain && !BLMakeSanitizedDB(wasDirectory ? nil : path, &sanitizedTmp, event)) {
         detail = wasDirectory ? @"empty WAL DB build failed" : @"sanitized copy failed (schema source unreadable) — file restored, RemoteCall fallback may directory-tombstone";
         goto done;
