@@ -375,7 +375,7 @@ struct ContentView: View {
     // MARK: Actions
 
     private func withAnimationExt(_ body: @escaping () -> Void) {
-        if reduceMotion { body() } else { withAnimation(BL.spring, body: body) }
+        if reduceMotion { body() } else { withAnimation(BL.spring) { body() } }
     }
 
     private func loadLedger() {
