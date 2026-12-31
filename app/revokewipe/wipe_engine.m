@@ -14,7 +14,7 @@
 
 /* The ledger Omega annihilated from a sparse restore, mapped to the daemon
  * that owns each database on a stock system:
- *   /var/db/MobileIdentityData/*        -> misagent (Managed Identity)
+ *   /var/db/MobileIdentityData (plists) -> misagent (Managed Identity)
  *   /var/protected/trustd/valid.sqlite3* -> trustd (certificate validity)
  * installd and SpringBoard are fallbacks: installd is root and consults the
  * same revocation state, SpringBoard is the process Terminus's RemoteCall

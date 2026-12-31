@@ -13,7 +13,15 @@ static const uint64_t kCacheDataOffset = 0x18ULL;
 static const uint64_t kFrozenCacheEnd = 0x100ULL;
 enum { kBulkFlavor = 3, kBulkCount = 4, kBulkAckFlavor = 5, kBulkAckCount = 12 };
 
-_Static_assert(HOST_VM_INFO64_COUNT == 0x68, "24B156 HOST_VM_INFO64 count changed");
+/* BLACKLIST//27 SDK shim: upstream pinned the iOS 27 SDK's
+ * HOST_VM_INFO64_COUNT (104 on 24B156+) with a static assert, which makes
+ * the tree unbuildable with Xcode 26 / iPhoneOS26 SDK (count differs).
+ * Nothing here dereferences vm_statistics64 fields — only the first
+ * kBulkCount/kBulkAckCount words are read (flavors are the hardcoded ABI
+ * values 3/5 above) — so pin the iOS 27 *runtime* ABI count ourselves.
+ * On an iOS 27 kernel host_statistics64(HOST_VM_INFO64) returns 104 words;
+ * buffers below are sized by this constant on every SDK. */
+enum { kHostVMInfo64Count27 = 0x68 };
 _Static_assert(kBulkCount * sizeof(uint32_t) == 16 && kBulkAckCount * sizeof(uint32_t) <= kBulkPageSize, "bulk copyout geometry changed");
 
 static uint64_t elapsed_milliseconds(uint64_t startTicks) {
@@ -46,7 +54,7 @@ static kern_return_t copy_host_statistics(host_flavor_t flavor, mach_msg_type_nu
 }
 
 static BOOL host_statistics_succeeded(host_flavor_t flavor, mach_msg_type_number_t expectedCount, NSUInteger calls) {
-    uint32_t words[HOST_VM_INFO64_COUNT] = {0};
+    uint32_t words[kHostVMInfo64Count27] = {0};
     mach_msg_type_number_t count = 0;
     return copy_host_statistics(flavor, expectedCount, calls, words, &count) == KERN_SUCCESS && count == expectedCount;
 }
@@ -145,7 +153,7 @@ static BOOL host_statistics_succeeded(host_flavor_t flavor, mach_msg_type_number
     if (!_bulk.active || !_bulk.ackControl) {
         return [self fail:@"bulk acknowledgement requested without a cache"];
     }
-    uint32_t words[HOST_VM_INFO64_COUNT] = {0};
+    uint32_t words[kHostVMInfo64Count27] = {0};
     mach_msg_type_number_t count = 0;
     if (copy_host_statistics(kBulkAckFlavor, kBulkAckCount, 1, words, &count) != KERN_SUCCESS || count != kBulkAckCount) {
         return [self fail:@"bulk acknowledgement copy failed"];
@@ -229,7 +237,7 @@ static BOOL host_statistics_succeeded(host_flavor_t flavor, mach_msg_type_number
         if (_bulk.currentData != windowStart && ![self setBulkReadDataPointer:windowStart forceExact:NO]) {
             return NO;
         }
-        uint32_t words[HOST_VM_INFO64_COUNT] = {0};
+        uint32_t words[kHostVMInfo64Count27] = {0};
         mach_msg_type_number_t hostCount = 0;
         kern_return_t hostReturn = copy_host_statistics(kBulkFlavor, kBulkCount, 1, words, &hostCount);
         if (hostReturn != KERN_SUCCESS || hostCount != kBulkCount) {
